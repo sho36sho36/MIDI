@@ -1,0 +1,165 @@
+﻿<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>超爆速 MIDI to MP4 Studio Web</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<div class="container">
+  <header>
+    <h1>超爆速 MIDI to MP4 Studio Web</h1>
+    <p class="sub">ブラウザ完結・GPU高速エンコード・SoundFont2・バッチ連続変換対応</p>
+  </header>
+
+  <div class="main-grid">
+    <div class="panel">
+      <div class="row">
+        <label>単一MIDI (.mid):</label>
+        <input type="text" id="singleMidiName" readonly placeholder="MIDIを選択 または 画面へドラッグ＆ドロップ">
+        <button id="btnSelectMidi">選択</button>
+        <input type="file" id="fileSingleMidi" accept=".mid,.midi" hidden>
+      </div>
+
+      <fieldset class="box">
+        <legend>複数MIDI 一括連続変換キュー（D&D追加可・並び替え対応）</legend>
+        <div class="batch-area">
+          <select id="batchList" size="4"></select>
+          <div class="batch-btns">
+            <button id="btnAddBatch">MIDI追加</button>
+            <button id="btnUpBatch">上へ ↑</button>
+            <button id="btnDownBatch">下へ ↓</button>
+            <button id="btnDelBatch">選択削除</button>
+            <button id="btnClearBatch">全クリア</button>
+            <input type="file" id="fileBatchMidi" accept=".mid,.midi" multiple hidden>
+          </div>
+        </div>
+        <div class="row compact">
+          <select id="batchOutType">
+            <option value="concat">1本のMP4へ連結</option>
+            <option value="individual">連番MP4（個別出力）</option>
+          </select>
+          <select id="batchMode">
+            <option value="title">2秒空け→3秒タイトル→2秒後再生</option>
+            <option value="gap">タイトルなし（指定秒数空ける/連結）</option>
+          </select>
+          <span>間隔(秒):</span>
+          <input type="number" id="batchGap" value="2.0" min="0" max="30" step="0.5" class="num-in">
+        </div>
+      </fieldset>
+
+      <div class="row">
+        <label>SoundFont (.sf2):</label>
+        <input type="text" id="sf2Name" readonly value="内蔵グランドピアノ音源（.sf2ドロップで変更可）">
+        <button id="btnSelectSf2">選択</button>
+        <button id="btnResetSf2">戻す</button>
+        <input type="file" id="fileSf2" accept=".sf2" hidden>
+      </div>
+
+      <div class="row">
+        <label>背景画像 (任意):</label>
+        <input type="text" id="bgName" readonly placeholder="なし（画像ファイルをD&Dまたは選択）">
+        <button id="btnSelectBg">画像</button>
+        <button id="btnClearBg">×</button>
+        <input type="file" id="fileBg" accept="image/*" hidden>
+      </div>
+
+      <div class="row">
+        <label>背景明るさ / 速度:</label>
+        <div class="slider-group">
+          <input type="range" id="bgDim" min="0.1" max="1.0" step="0.05" value="0.45">
+          <span id="lblDim" class="val">45%</span>
+          <span>落下速度:</span>
+          <input type="range" id="noteSpeed" min="0.5" max="3.0" step="0.1" value="1.0">
+          <span id="lblSpeed" class="val">1.0x</span>
+        </div>
+      </div>
+
+      <div class="row">
+        <label>移調 (キー変更):</label>
+        <div class="slider-group">
+          <input type="range" id="transpose" min="-12" max="12" step="1" value="0">
+          <span id="lblTranspose" class="val wide">0 半音 (原曲キー)</span>
+          <button id="btnResetTranspose">リセット</button>
+        </div>
+      </div>
+      <div class="row">
+        <label>解像度 / FPS:</label>
+        <div class="slider-group">
+          <select id="resolution">
+            <option value="1920x1080">1920x1080 (Full HD)</option>
+            <option value="1280x720" selected>1280x720 (HD)</option>
+            <option value="960x540">960x540 (軽量)</option>
+          </select>
+          <span>FPS:</span>
+          <select id="fps">
+            <option value="60" selected>60</option>
+            <option value="30">30</option>
+          </select>
+          <span>鍵盤:</span>
+          <select id="keyRange">
+            <option value="88">標準 88鍵 (A0-C8)</option>
+            <option value="128">フル 128鍵 (0-127)</option>
+            <option value="auto">自動フィット (使用音域)</option>
+          </select>
+        </div>
+      </div>
+
+      <fieldset class="box">
+        <legend>単一MIDI用 タイトル・クレジット表示（5秒前開始・3秒間表示）</legend>
+        <label class="chk"><input type="checkbox" id="useTitle"> 単一MIDI時にタイトル表示を有効にする</label>
+        <div class="row compact">
+          <label class="sm">曲名:</label>
+          <input type="text" id="titleText" placeholder="タイトルを入力">
+        </div>
+        <div class="row compact">
+          <label class="sm">作者:</label>
+          <input type="text" id="creditText" placeholder="作曲者・アレンジ等を入力">
+        </div>
+      </fieldset>
+
+      <fieldset class="box">
+        <legend>演出エフェクト & OSDカウンター（複数選択可）</legend>
+        <div class="chk-row">
+          <label class="chk accent"><input type="checkbox" id="useAura" checked> 光の柱オーラ</label>
+          <label class="chk accent"><input type="checkbox" id="useSeekbar" checked> 進行度シークバー</label>
+          <label class="chk accent"><input type="checkbox" id="useSpectrum" checked> 音量波形バー</label>
+          <span>OSD位置:</span>
+          <select id="osdPos">
+            <option value="tl">左上</option>
+            <option value="tr">右上</option>
+            <option value="bl">左下 (鍵盤上)</option>
+            <option value="br">右下 (鍵盤上)</option>
+          </select>
+        </div>
+        <div class="chk-row">
+          <label class="chk"><input type="checkbox" id="osdTime" checked> 経過時間</label>
+          <label class="chk"><input type="checkbox" id="osdNotes" checked> ノーツ数</label>
+          <label class="chk"><input type="checkbox" id="osdNps" checked> NPS</label>
+          <label class="chk"><input type="checkbox" id="osdPoly" checked> 同時発音数</label>
+          <label class="chk"><input type="checkbox" id="osdBpm" checked> BPM</label>
+        </div>
+      </fieldset>
+
+      <div class="action-bar">
+        <button id="btnPreview" class="btn-sub">リアルタイム再生プレビュー</button>
+        <button id="btnRun" class="btn-primary">超爆速 MP4 変換＆ダウンロード</button>
+      </div>
+      <div class="prog-wrap"><div id="progBar" class="prog-bar"></div></div>
+      <div id="statusText" class="status">準備完了（MIDI・SF2・画像のドラッグ＆ドロップ対応）</div>
+    </div>
+
+    <div class="preview-panel">
+      <div class="preview-head">
+        <span>ライブプレビュー / レンダリング画面</span>
+        <button id="btnStopPreview" class="btn-mini">停止</button>
+      </div>
+      <canvas id="previewCanvas" width="960" height="540"></canvas>
+      <div id="dropOverlay" class="drop-overlay">ここに MIDI / SF2 / 背景画像をドロップ</div>
+    </div>
+  </div>
+</div>
+<script src="app.js"></script>
+</body>
+</html>
