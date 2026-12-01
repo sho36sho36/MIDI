@@ -529,7 +529,7 @@ class PianoRollRenderer {
   }
 
   resolveNoteRange(mode, pitches) {
-    if (mode === "128") return;
+    if (mode === "128") return [0, 127];
     if (mode === "auto" && pitches.length > 0) {
       let lo = 127, hi = 0;
       for (let i = 0; i < pitches.length; i++) {
@@ -548,7 +548,7 @@ class PianoRollRenderer {
       }
       return [lo, hi];
     }
-    return;
+    return [21, 108];
   }
 
   buildKeyboardLayout(w, kbHeight, yTop, minNote, maxNote) {
@@ -1155,10 +1155,10 @@ document.addEventListener("DOMContentLoaded", () => {
 
     if (sf2s.length > 0) {
       try {
-        const buf = await sf2s.arrayBuffer();
+        const buf = await sf2s[0].arrayBuffer();
         sfEngine.loadSF2(buf);
-        $("sf2Name").value = `カスタムSF2: ${sf2s.name}`;
-        setStatus(0, `SoundFontを読み込みました: ${sf2s.name}`);
+        $("sf2Name").value = `カスタムSF2: ${sf2s[0].name}`;
+        setStatus(0, `SoundFontを読み込みました: ${sf2s[0].name}`);
       } catch (e) {
         alert(e.message);
       }
@@ -1168,19 +1168,19 @@ document.addEventListener("DOMContentLoaded", () => {
       const img = new Image();
       img.onload = () => {
         bgImage = img;
-        $("bgName").value = imgs.name;
-        setStatus(0, `背景画像をセットしました: ${imgs.name}`);
+        $("bgName").value = imgs[0].name;
+        setStatus(0, `背景画像をセットしました: ${imgs[0].name}`);
       };
-      img.src = URL.createObjectURL(imgs);
+      img.src = URL.createObjectURL(imgs[0]);
     }
 
     if (mids.length === 1 && batchItems.length === 0) {
-      const buf = await mids.arrayBuffer();
-      const stem = mids.name.replace(/\.(mid|midi)$/i, "");
-      singleMidi = { name: mids.name, stem, buffer: buf };
-      $("singleMidiName").value = mids.name;
+      const buf = await mids[0].arrayBuffer();
+      const stem = mids[0].name.replace(/\.(mid|midi)$/i, "");
+      singleMidi = { name: mids[0].name, stem, buffer: buf };
+      $("singleMidiName").value = mids[0].name;
       if (!$("titleText").value.trim()) $("titleText").value = stem;
-      setStatus(0, `MIDIをセットしました: ${mids.name}`);
+      setStatus(0, `MIDIをセットしました: ${mids[0].name}`);
     } else if (mids.length >= 1) {
       for (const m of mids) {
         const buf = await m.arrayBuffer();
