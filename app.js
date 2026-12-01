@@ -206,7 +206,7 @@ function parseMidiBinary(uint8Data) {
 class SoundFontEngine {
   constructor() {
     this.sf2Samples = null;
-    this.zones = [];
+    this.presets = new Map();
   }
 
   loadSF2(arrayBuffer) {
@@ -215,62 +215,176 @@ class SoundFontEngine {
     if (u8.length < 24 || String.fromCharCode(...u8.slice(0, 4)) !== "RIFF" || String.fromCharCode(...u8.slice(8, 12)) !== "sfbk") {
       throw new Error("有効なSoundFont2 (.sf2) ファイルではありません。");
     }
-    let pos = 12, smplOff = 0, smplLen = 0, shdrOff = 0, shdrLen = 0;
+
+    const chunks = {};
+    let pos = 12;
     while (pos + 8 <= u8.length) {
       const id = String.fromCharCode(...u8.slice(pos, pos + 4));
       const sz = view.getUint32(pos + 4, true);
       pos += 8;
       if (id === "LIST") {
-        const ltype = String.fromCharCode(...u8.slice(pos, pos + 4));
         let p = pos + 4, endP = pos + sz;
         while (p + 8 <= endP) {
           const cid = String.fromCharCode(...u8.slice(p, p + 4));
           const csz = view.getUint32(p + 4, true);
           p += 8;
-          if (ltype === "sdta" && cid === "smpl") { smplOff = p; smplLen = csz; }
-          if (ltype === "pdta" && cid === "shdr") { shdrOff = p; shdrLen = csz; }
+          chunks[cid] = { off: p, len: csz };
           p += csz + (csz & 1);
         }
       }
       pos += sz + (sz & 1);
     }
-    if (!smplOff || !shdrOff) throw new Error("SF2内のサンプルデータが見つかりません。");
-    const totalSamples = smplLen >> 1;
+
+    if (!chunks.smpl || !chunks.shdr || !chunks.phdr || !chunks.pbag || !chunks.pgen || !chunks.inst || !chunks.ibag || !chunks.igen) {
+      throw new Error("SF2の必要なチャンク構造が不足しています。");
+    }
+
+    const totalSamples = chunks.smpl.len >> 1;
     const pcm = new Float32Array(totalSamples);
     for (let i = 0; i < totalSamples; i++) {
-      pcm[i] = view.getInt16(smplOff + i * 2, true) / 32768.0;
+      pcm[i] = view.getInt16(chunks.smpl.off + i * 2, true) / 32768.0;
     }
-    const zones = [];
-    const numShdr = Math.floor(shdrLen / 46);
-    for (let i = 0; i < numShdr; i++) {
-      const o = shdrOff + i * 46;
-      const st = view.getUint32(o + 20, true);
-      const en = view.getUint32(o + 24, true);
-      const lpSt = view.getUint32(o + 28, true);
-      const lpEn = view.getUint32(o + 32, true);
-      const sr = view.getUint32(o + 36, true);
-      const root = u8[o + 40];
-      const tune = view.getInt8(o + 41);
-      const sType = view.getUint16(o + 44, true);
-      if (en > st + 32 && en <= totalSamples && (sType === 1 || sType === 2 || sType === 4)) {
-        zones.push({ st, en, lpSt, lpEn, sr: sr || 44100, root: root > 127 ? 60 : root, tune });
+
+    const shdrs = [];
+    for (let i = 0; i < Math.floor(chunks.shdr.len / 46); i++) {
+      const o = chunks.shdr.off + i * 46;
+      shdrs.push({
+        st: view.getUint32(o + 20, true),
+        en: view.getUint32(o + 24, true),
+        lpSt: view.getUint32(o + 28, true),
+        lpEn: view.getUint32(o + 32, true),
+        sr: view.getUint32(o + 36, true) || 44100,
+        root: u8[o + 40],
+        tune: view.getInt8(o + 41),
+        sType: view.getUint16(o + 44, true)
+      });
+    }
+
+    const readGens = (genChunk, idx0, idx1) => {
+      const list = [];
+      for (let g = idx0; g < idx1; g++) {
+        const o = genChunk.off + g * 4;
+        if (o + 4 > genChunk.off + genChunk.len) break;
+        list.push({
+          op: view.getUint16(o, true),
+          u16: view.getUint16(o + 2, true),
+          i16: view.getInt16(o + 2, true),
+          lo: u8[o + 2],
+          hi: u8[o + 3]
+        });
+      }
+      return list;
+    };
+
+    const instList = [];
+    const numInst = Math.floor(chunks.inst.len / 22);
+    for (let i = 0; i < numInst - 1; i++) {
+      const o = chunks.inst.off + i * 22;
+      const bag0 = view.getUint16(o + 20, true);
+      const bag1 = view.getUint16(o + 42, true);
+      const zones = [];
+      let globalZone = null;
+
+      for (let b = bag0; b < bag1; b++) {
+        const bo = chunks.ibag.off + b * 4;
+        const g0 = view.getUint16(bo, true);
+        const g1 = view.getUint16(bo + 4, true);
+        const gens = readGens(chunks.igen, g0, g1);
+        let keyLo = 0, keyHi = 127, velLo = 0, velHi = 127;
+        let sampleId = -1, rootOverride = -1, coarseTune = 0, fineTune = 0, sampleMode = 0, volRel = 0.35;
+
+        for (const gn of gens) {
+          if (gn.op === 43) { keyLo = gn.lo; keyHi = gn.hi; }
+          else if (gn.op === 44) { velLo = gn.lo; velHi = gn.hi; }
+          else if (gn.op === 58) { rootOverride = gn.u16; }
+          else if (gn.op === 51) { coarseTune = gn.i16; }
+          else if (gn.op === 52) { fineTune = gn.i16; }
+          else if (gn.op === 54) { sampleMode = gn.u16 & 3; }
+          else if (gn.op === 38) { volRel = Math.max(0.05, Math.min(3.0, Math.pow(2, gn.i16 / 1200.0))); }
+          else if (gn.op === 53) { sampleId = gn.u16; }
+        }
+
+        const zObj = { keyLo, keyHi, velLo, velHi, sampleId, rootOverride, coarseTune, fineTune, sampleMode, volRel };
+        if (sampleId === -1 && b === bag0) {
+          globalZone = zObj;
+        } else if (sampleId >= 0 && sampleId < shdrs.length) {
+          const sh = shdrs[sampleId];
+          if (sh.en > sh.st + 16 && sh.en <= totalSamples) {
+            const root = rootOverride >= 0 && rootOverride <= 127 ? rootOverride : (sh.root <= 127 ? sh.root : 60);
+            const tune = (globalZone ? globalZone.coarseTune * 100 + globalZone.fineTune : 0) + coarseTune * 100 + fineTune + sh.tune;
+            const mode = sampleMode || (globalZone ? globalZone.sampleMode : 0);
+            zones.push({
+              keyLo, keyHi, velLo, velHi,
+              st: sh.st, en: sh.en, lpSt: sh.lpSt, lpEn: sh.lpEn,
+              sr: sh.sr, root, tuneCents: tune, loopMode: mode, volRel
+            });
+          }
+        }
+      }
+      instList.push(zones);
+    }
+    const presets = new Map();
+    const numPhdr = Math.floor(chunks.phdr.len / 38);
+    for (let i = 0; i < numPhdr - 1; i++) {
+      const o = chunks.phdr.off + i * 38;
+      const presetNum = view.getUint16(o + 20, true);
+      const bankNum = view.getUint16(o + 22, true);
+      const bag0 = view.getUint16(o + 24, true);
+      const bag1 = view.getUint16(o + 62, true);
+      const pZones = [];
+
+      for (let b = bag0; b < bag1; b++) {
+        const bo = chunks.pbag.off + b * 4;
+        const g0 = view.getUint16(bo, true);
+        const g1 = view.getUint16(bo + 4, true);
+        const gens = readGens(chunks.pgen, g0, g1);
+        let keyLo = 0, keyHi = 127, instId = -1, coarse = 0, fine = 0;
+        for (const gn of gens) {
+          if (gn.op === 43) { keyLo = gn.lo; keyHi = gn.hi; }
+          else if (gn.op === 51) { coarse = gn.i16; }
+          else if (gn.op === 52) { fine = gn.i16; }
+          else if (gn.op === 41) { instId = gn.u16; }
+        }
+        if (instId >= 0 && instId < instList.length) {
+          for (const iz of instList[instId]) {
+            pZones.push({
+              ...iz,
+              keyLo: Math.max(keyLo, iz.keyLo),
+              keyHi: Math.min(keyHi, iz.keyHi),
+              tuneCents: iz.tuneCents + coarse * 100 + fine
+            });
+          }
+        }
+      }
+      if (pZones.length > 0) {
+        presets.set(`${bankNum}:${presetNum}`, pZones);
+        if (!presets.has(`0:${presetNum}`)) presets.set(`0:${presetNum}`, pZones);
       }
     }
-    if (zones.length === 0) throw new Error("SF2から有効な楽器サンプルを取得できませんでした。");
+
+    if (presets.size === 0) throw new Error("SF2から有効なプリセットを構築できませんでした。");
     this.sf2Samples = pcm;
-    this.zones = zones;
+    this.presets = presets;
   }
 
   clearSF2() {
     this.sf2Samples = null;
-    this.zones = [];
+    this.presets.clear();
   }
 
-  findBestZone(pitch) {
-    let best = this.zones[0], bestDist = 999;
-    for (let i = 0; i < this.zones.length; i++) {
-      const d = Math.abs(this.zones[i].root - pitch);
-      if (d < bestDist) { bestDist = d; best = this.zones[i]; }
+  findZone(bank, prog, pitch, vel) {
+    let zones = this.presets.get(`${bank}:${prog}`) || this.presets.get(`0:${prog}`) || this.presets.get("0:0");
+    if (!zones) zones = this.presets.values().next().value;
+    if (!zones || zones.length === 0) return null;
+
+    let best = null, bestDist = 999;
+    for (let i = 0; i < zones.length; i++) {
+      const z = zones[i];
+      if (pitch >= z.keyLo && pitch <= z.keyHi && vel >= z.velLo && vel <= z.velHi) {
+        return z;
+      }
+      const d = pitch < z.keyLo ? (z.keyLo - pitch) : (pitch > z.keyHi ? (pitch - z.keyHi) : 0);
+      if (d < bestDist) { bestDist = d; best = z; }
     }
     return best;
   }
@@ -279,26 +393,72 @@ class SoundFontEngine {
     const totalFrames = Math.ceil(totalDuration * sr);
     const left = new Float32Array(totalFrames);
     const right = new Float32Array(totalFrames);
-    const { starts, ends, pitches, vels, chs } = timeline;
+    const { starts, ends, pitches, vels, chs, progEvents } = timeline;
     const count = starts.length;
-    const useSf2 = (this.sf2Samples !== null && this.zones.length > 0);
+    const useSf2 = (this.sf2Samples !== null && this.presets.size > 0);
+
+    const chProg = new Uint8Array(16);
+    let peIdx = 0;
 
     for (let i = 0; i < count; i++) {
       const sSec = starts[i];
+      while (progEvents && peIdx < progEvents.length && progEvents[peIdx].sec <= sSec) {
+        chProg[progEvents[peIdx].ch] = progEvents[peIdx].prog;
+        peIdx++;
+      }
+
       const eSec = Math.max(sSec + 0.04, ends[i]);
       const pitch = pitches[i];
+      const vel = vels[i];
       const ch = chs[i];
-      const gain = (vels[i] / 127.0) * 0.16;
+      const isDrum = (ch === 9);
+      const gain = (vel / 127.0) * 0.16;
       const pan = ((pitch - 60) / 64.0) * 0.35;
       const lGain = gain * Math.max(0.2, 0.75 - pan);
       const rGain = gain * Math.max(0.2, 0.75 + pan);
 
       const f0 = Math.max(0, Math.floor(sSec * sr));
-      const fEnd = Math.min(totalFrames, Math.floor((eSec + 0.35) * sr));
       const noteLen = Math.max(1, Math.floor((eSec - sSec) * sr));
-      const relLen = Math.max(1, Math.floor(0.32 * sr));
+      if (useSf2) {
+        const bank = isDrum ? 128 : 0;
+        const prog = isDrum ? 0 : chProg[ch];
+        const z = this.findZone(bank, prog, pitch, vel);
+        if (z) {
+          const ratio = (z.sr / sr) * Math.pow(2, (pitch - z.root + z.tuneCents / 100.0) / 12.0);
+          const hasLoop = (z.loopMode === 1 || z.loopMode === 3) && (z.lpEn > z.lpSt + 16 && z.lpEn <= z.en);
+          const loopLen = z.lpEn - z.lpSt;
+          const relLen = Math.max(1, Math.floor((isDrum ? 0.5 : z.volRel) * sr));
+          const fEnd = Math.min(totalFrames, f0 + (isDrum ? Math.floor(1.5 * sr) : noteLen + relLen));
+          let pos = z.st;
+          const pcm = this.sf2Samples;
 
-      if (ch === 9) {
+          for (let f = f0; f < fEnd; f++) {
+            const dt = f - f0;
+            let env = 1.0;
+            if (!isDrum) {
+              if (dt < 160) env = dt / 160.0;
+              else if (dt > noteLen) env = Math.max(0.0, 1.0 - (dt - noteLen) / relLen);
+              else if (!hasLoop) env = Math.exp(-(dt - 160) / (sr * 2.5));
+            }
+            if (env <= 0.0005) break;
+
+            const idx = pos | 0;
+            if (idx >= z.en - 1) break;
+            const frac = pos - idx;
+            const samp = (pcm[idx] * (1.0 - frac) + pcm[idx + 1] * frac) * env;
+            left[f] += samp * lGain * 2.1;
+            right[f] += samp * rGain * 2.1;
+
+            pos += ratio;
+            if (hasLoop && (!isDrum && dt < noteLen) && pos >= z.lpEn) {
+              pos = z.lpSt + ((pos - z.lpSt) % loopLen);
+            }
+          }
+          continue;
+        }
+      }
+
+      if (isDrum) {
         const dLen = Math.min(totalFrames - f0, Math.floor(0.18 * sr));
         let seed = (pitch * 1315423911) | 1;
         for (let k = 0; k < dLen; k++) {
@@ -309,37 +469,9 @@ class SoundFontEngine {
           left[f0 + k] += sig * lGain * 4.0;
           right[f0 + k] += sig * rGain * 4.0;
         }
-        continue;
-      }
-
-      if (useSf2) {
-        const z = this.findBestZone(pitch);
-        const ratio = (z.sr / sr) * Math.pow(2, (pitch - z.root + z.tune / 100.0) / 12.0);
-        const hasLoop = (z.lpEn > z.lpSt + 16 && z.lpEn <= z.en);
-        const loopLen = z.lpEn - z.lpSt;
-        let pos = z.st;
-        const pcm = this.sf2Samples;
-        for (let f = f0; f < fEnd; f++) {
-          const dt = f - f0;
-          let env = 1.0;
-          if (dt < 220) env = dt / 220.0;
-          else if (dt > noteLen) env = Math.max(0.0, 1.0 - (dt - noteLen) / relLen);
-          else env = Math.exp(-(dt - 220) / (sr * 2.4));
-          if (env <= 0.0005) break;
-
-          const idx = pos | 0;
-          if (idx >= z.en - 1) break;
-          const frac = pos - idx;
-          const samp = (pcm[idx] * (1.0 - frac) + pcm[idx + 1] * frac) * env;
-          left[f] += samp * lGain * 2.2;
-          right[f] += samp * rGain * 2.2;
-
-          pos += ratio;
-          if (hasLoop && dt < noteLen && pos >= z.lpEn) {
-            pos = z.lpSt + ((pos - z.lpSt) % loopLen);
-          }
-        }
       } else {
+        const relLen = Math.max(1, Math.floor(0.32 * sr));
+        const fEnd = Math.min(totalFrames, f0 + noteLen + relLen);
         const freq = 440.0 * Math.pow(2, (pitch - 69) / 12.0);
         const w1 = (2.0 * Math.PI * freq) / sr;
         const w2 = w1 * 2.0, w3 = w1 * 3.0;
@@ -364,7 +496,6 @@ class SoundFontEngine {
     return { left, right, sr };
   }
 }
-
 function hsvToRgb(h, s, v) {
   const i = Math.floor(h * 6);
   const f = h * 6 - i;
@@ -912,6 +1043,7 @@ class WebMidiToMp4Engine {
   buildCombinedTimeline(items, isBatchItem, itemIdx, totalItems, opts) {
     const allNotes = [];
     const allTempo = [];
+    const allProgs = [];
     const titleEvents = [];
     let cursor = 0.0;
 
@@ -955,11 +1087,15 @@ class WebMidiToMp4Engine {
       for (let i = 0; i < parsed.tSecs.length; i++) {
         allTempo.push({ t: parsed.tSecs[i] + playStart, bpm: parsed.bpms[i] });
       }
+      for (const pc of parsed.progEvents) {
+        allProgs.push({ sec: pc.sec + playStart, ch: pc.ch, prog: pc.prog });
+      }
       cursor = playStart + songDur;
     }
 
     allNotes.sort((a, b) => a.s - b.s);
     allTempo.sort((a, b) => a.t - b.t);
+    allProgs.sort((a, b) => a.sec - b.sec);
     if (allTempo.length === 0) allTempo.push({ t: 0, bpm: 120.0 });
 
     const n = allNotes.length;
@@ -988,7 +1124,7 @@ class WebMidiToMp4Engine {
     return {
       starts, ends, pitches, vels, chs, colors,
       noteCount: n, songLen: cursor, totalDuration: cursor + 2.0,
-      tSecs, bpms, titleEvents
+      tSecs, bpms, titleEvents, progEvents: allProgs
     };
   }
 
